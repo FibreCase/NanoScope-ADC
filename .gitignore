@@ -1,0 +1,23 @@
+.vscode
+build
+
+# CubeMX 生成的中间文件
+*.log
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.o
+*.d
+
+# MacOS / Windows 操作系统临时文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# CMake 临时文件（如果启用了 CMake 支持）
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
