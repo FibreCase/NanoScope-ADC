@@ -112,6 +112,8 @@ int main(void)
   HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, 200);
   HAL_TIM_Base_Start(&htim3); // Start timer for ADC trigger
 
+  // finally, start the ADC
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
