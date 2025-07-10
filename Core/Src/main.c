@@ -1,20 +1,20 @@
 /* USER CODE BEGIN Header */
 /**
-  ******************************************************************************
-  * @file           : main.c
-  * @brief          : Main program body
-  ******************************************************************************
-  * @attention
-  *
-  * Copyright (c) 2025 STMicroelectronics.
-  * All rights reserved.
-  *
-  * This software is licensed under terms that can be found in the LICENSE file
-  * in the root directory of this software component.
-  * If no LICENSE file comes with this software, it is provided AS-IS.
-  *
-  ******************************************************************************
-  */
+ ******************************************************************************
+ * @file           : main.c
+ * @brief          : Main program body
+ ******************************************************************************
+ * @attention
+ *
+ * Copyright (c) 2025 STMicroelectronics.
+ * All rights reserved.
+ *
+ * This software is licensed under terms that can be found in the LICENSE file
+ * in the root directory of this software component.
+ * If no LICENSE file comes with this software, it is provided AS-IS.
+ *
+ ******************************************************************************
+ */
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
@@ -26,6 +26,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdbool.h>
 
 /* USER CODE END Includes */
 
@@ -36,6 +37,12 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
+#define ADC_BUFFER_SIZE 4000 // ADC buffer size
+
+#define ESP32_READY_FLAG 0x01
+#define ESP32_STOP_FLAG 0x02
+#define ESP32_INIT_FLAG 0x00
 
 /* USER CODE END PD */
 
@@ -48,14 +55,12 @@
 
 /* USER CODE BEGIN PV */
 
-uint16_t adc_value_a[200] = {0};
-uint16_t adc_value_b[200] = {0};
-uint16_t* adc_read_pointer = adc_value_a; 
-uint16_t* adc_write_pointer = adc_value_b; 
-
-uint8_t adc_busy_flag = 0;
-uint8_t it_when_adc_busy_flag = 0;
-
+uint16_t header = 0xFEFF;
+uint16_t adc_buf[2][ADC_BUFFER_SIZE] = { 0 };
+uint16_t* adc_read_pointer = adc_buf[0];
+uint16_t* adc_write_pointer = adc_buf[1];
+bool adc_busy_flag = false;
+uint8_t esp32_ready_flag = ESP32_INIT_FLAG;
 
 /* USER CODE END PV */
 
@@ -103,27 +108,31 @@ int main(void)
   MX_ADC1_Init();
   MX_TIM3_Init();
   MX_USART1_UART_Init();
+  MX_TIM4_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
-  // 校准ADC
-  HAL_ADCEx_Calibration_Start(&hadc1);
+    // 校准ADC
+    HAL_ADCEx_Calibration_Start(&hadc1);
+    // HAL_UART_Transmit(&huart1, (uint8_t*)"ADC Initialized!\r\n", 18, HAL_MAX_DELAY);
 
-  // 启动ADC
-  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, 200);
-  HAL_TIM_Base_Start(&htim3); // Start timer for ADC trigger
+    HAL_TIM_Base_Start(&htim3); // Start timer for ADC trigger
 
-  // finally, start the ADC
+    // HAL_UART_Transmit(&huart1, (uint8_t*)"System Initialized!\r\n", 22, HAL_MAX_DELAY);
+
+    HAL_UART_Receive_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
+    // HAL_TIM_Base_Start_IT(&htim4); // Start timer for ADC sampling
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)
-  {
+    while (1) {
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-  }
+    }
   /* USER CODE END 3 */
 }
 
@@ -176,44 +185,54 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 /**
- * @brief  ADC 转换完成回调函数（200次）
+ * @brief  ADC 转换完成回调函数
  */
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
 {
-  if (hadc->Instance == ADC1) {
+    if (hadc->Instance == ADC1) {
 
-    if (adc_read_pointer == adc_value_a) {
-      adc_read_pointer = adc_value_b;
-      adc_write_pointer = adc_value_a;
-    } else {
-      adc_read_pointer = adc_value_a;
-      adc_write_pointer = adc_value_b;
+        // 交换读写指针
+        uint16_t* temp = adc_read_pointer;
+        adc_read_pointer = adc_write_pointer;
+        adc_write_pointer = temp;
+
+        HAL_UART_Transmit(&huart1, (uint8_t*)&header, sizeof(header), HAL_MAX_DELAY);
+        HAL_UART_Transmit_DMA(&huart1, (uint8_t*)adc_read_pointer, ADC_BUFFER_SIZE * sizeof(uint16_t));
+
+        adc_busy_flag = false; // 重置忙标志
     }
-
-    HAL_UART_Transmit_DMA(&huart1, (uint8_t*)adc_read_pointer, 200 * sizeof(uint16_t));
-
-    adc_busy_flag = 0;
-
-    if (it_when_adc_busy_flag) {
-      it_when_adc_busy_flag = 0; // 清除标志
-      HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, 200);
-    }
-  }
 }
 
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+/**
+ * @brief  USART 接收完成回调函数
+ */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart)
 {
-  if (GPIO_Pin == BUT_Pin) {
-    if (adc_busy_flag == 0) {
-      adc_busy_flag = 1;
-      HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, 200);
-    } else {
-      // 如果ADC正在忙，则设置标志以在下次转换完成时处理数据
-      it_when_adc_busy_flag = 1; 
+    if (huart->Instance == USART1) {
+
+        if (esp32_ready_flag == ESP32_READY_FLAG) {
+            adc_busy_flag = false;
+            HAL_TIM_Base_Start_IT(&htim4);
+            HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
+        } else if (esp32_ready_flag == ESP32_STOP_FLAG) {
+            adc_busy_flag = true;
+            HAL_TIM_Base_Stop_IT(&htim4);
+            HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
+        }
     }
-  }
 }
 
+/**
+ * @brief  定时器4中断回调函数（每20ms一次 - 50hz）
+ */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
+{
+    if (htim->Instance == TIM4 && !adc_busy_flag) {
+
+        HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, ADC_BUFFER_SIZE);
+        adc_busy_flag = true;
+    }
+}
 
 /* USER CODE END 4 */
 
@@ -224,11 +243,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
-  __disable_irq();
-  while (1)
-  {
-  }
+    /* User can add his own implementation to report the HAL error return state */
+    __disable_irq();
+    while (1) {
+    }
   /* USER CODE END Error_Handler_Debug */
 }
 
@@ -243,8 +261,8 @@ void Error_Handler(void)
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+    /* User can add his own implementation to report the file name and line number,
+       ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
   /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */
