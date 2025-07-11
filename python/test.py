@@ -4,7 +4,7 @@ import time
 
 SERIAL_PORT = 'COM3'  # 修改为你的串口号
 BAUDRATE = 921600     # 修改为你的波特率
-ADC_BUFFER_SIZE = 4000
+ADC_BUFFER_SIZE = 4002
 
 def main():
 
@@ -38,7 +38,7 @@ def main():
                 continue
             adc_data = struct.unpack('<{}H'.format(ADC_BUFFER_SIZE), adc_bytes)
 
-            print(f"{received_count:02d} pkgs | {elapsed*1000:.2f} ms | {(time.time() - last_time)*1000:.2f}ms | {adc_data[3800:3810]}")
+            print(f"{received_count:02d} uint16 | {elapsed*1000:.2f} ms | {(time.time() - last_time)*1000:.2f}ms | {adc_data[0:10]}")
             last_time = time.time()
 
 if __name__ == '__main__':

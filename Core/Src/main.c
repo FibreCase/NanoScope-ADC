@@ -39,10 +39,10 @@
 /* USER CODE BEGIN PD */
 
 #define ADC_BUFFER_SIZE 4000 // ADC buffer size
+#define FREQ_BUFFER_SIZE 2 // Frequency buffer size
 
-#define ESP32_READY_FLAG 0x01
-#define ESP32_STOP_FLAG 0x02
-#define ESP32_INIT_FLAG 0x00
+#define ESP32_STATUS_INIT 0xA0
+#define ESP32_STATUS_OK 0xA1
 
 /* USER CODE END PD */
 
@@ -56,11 +56,15 @@
 /* USER CODE BEGIN PV */
 
 uint16_t header = 0xFEFF;
-uint16_t adc_buf[2][ADC_BUFFER_SIZE] = { 0 };
-uint16_t* adc_read_pointer = adc_buf[0];
-uint16_t* adc_write_pointer = adc_buf[1];
+uint8_t freq_count = 0;
+uint32_t freq_buf[FREQ_BUFFER_SIZE] = { 0 };
+uint32_t freq_send_buf[FREQ_BUFFER_SIZE] = { 0 };
+uint16_t adc_send_buf[2][ADC_BUFFER_SIZE] = { 0 };
+uint16_t* adc_read_pointer = adc_send_buf[0];
+uint16_t* adc_write_pointer = adc_send_buf[1];
 bool adc_busy_flag = false;
-uint8_t esp32_ready_flag = ESP32_INIT_FLAG;
+bool adc_start_flag = false; // ADC采样开始标志
+uint8_t esp32_status = 0xA0; // ESP32状态字节
 
 /* USER CODE END PV */
 
@@ -110,18 +114,21 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM4_Init();
   MX_TIM2_Init();
+  MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
 
     // 校准ADC
     HAL_ADCEx_Calibration_Start(&hadc1);
-    // HAL_UART_Transmit(&huart1, (uint8_t*)"ADC Initialized!\r\n", 18, HAL_MAX_DELAY);
 
+    HAL_Delay(2000);
+
+    HAL_TIM_Base_Start(&htim1); // Start timer for frequency measurement
+    HAL_TIM_Base_Start(&htim2); // Start timer for frequency measurement
     HAL_TIM_Base_Start(&htim3); // Start timer for ADC trigger
 
-    // HAL_UART_Transmit(&huart1, (uint8_t*)"System Initialized!\r\n", 22, HAL_MAX_DELAY);
-
-    HAL_UART_Receive_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
-    // HAL_TIM_Base_Start_IT(&htim4); // Start timer for ADC sampling
+    // HAL_UART_Receive_DMA(&huart1, &esp32_status, 1); // Start UART DMA reception
+    // 等待ESP32状态字节后才能启动
+    HAL_TIM_Base_Start_IT(&htim4); // Start timer for ADC sampling
 
   /* USER CODE END 2 */
 
@@ -196,41 +203,60 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
         adc_read_pointer = adc_write_pointer;
         adc_write_pointer = temp;
 
-        HAL_UART_Transmit(&huart1, (uint8_t*)&header, sizeof(header), HAL_MAX_DELAY);
-        HAL_UART_Transmit_DMA(&huart1, (uint8_t*)adc_read_pointer, ADC_BUFFER_SIZE * sizeof(uint16_t));
+        // 添加数据头和频率信息
+        uint8_t serial_send_head[FREQ_BUFFER_SIZE * 4 + 2];
+        serial_send_head[0] = 0xFF; // 低字节
+        serial_send_head[1] = 0xFE; // 高字节
+        for (int i = 0; i < FREQ_BUFFER_SIZE; i++) {
+            serial_send_head[2 + i * 4] = freq_send_buf[i] & 0xFF; // 低字节
+            serial_send_head[3 + i * 4] = (freq_send_buf[i] >> 8) & 0xFF; // 高字节
+            serial_send_head[4 + i * 4] = (freq_send_buf[i] >> 16) & 0xFF; // 高字节
+            serial_send_head[5 + i * 4] = (freq_send_buf[i] >> 24) & 0xFF; // 高字节
+        }
 
+        HAL_UART_Transmit(&huart1, (uint8_t*)serial_send_head, FREQ_BUFFER_SIZE * 4 + 2, HAL_MAX_DELAY);
+        HAL_UART_Transmit_DMA(&huart1, (uint8_t*)adc_read_pointer, ADC_BUFFER_SIZE * sizeof(uint16_t));
         adc_busy_flag = false; // 重置忙标志
     }
 }
 
 /**
- * @brief  USART 接收完成回调函数
+ * @brief  定时器4中断回调函数（每100ms一次 - 10hz）
  */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart)
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 {
-    if (huart->Instance == USART1) {
+    if (htim->Instance == TIM4 && !adc_busy_flag) {
+        HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, ADC_BUFFER_SIZE);
+        adc_busy_flag = true;
 
-        if (esp32_ready_flag == ESP32_READY_FLAG) {
-            adc_busy_flag = false;
-            HAL_TIM_Base_Start_IT(&htim4);
-            HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
-        } else if (esp32_ready_flag == ESP32_STOP_FLAG) {
-            adc_busy_flag = true;
-            HAL_TIM_Base_Stop_IT(&htim4);
-            HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&esp32_ready_flag, sizeof(esp32_ready_flag));
+        freq_buf[0] += __HAL_TIM_GET_COUNTER(&htim1);
+        freq_buf[1] += __HAL_TIM_GET_COUNTER(&htim2);
+        __HAL_TIM_SET_COUNTER(&htim1, 0); // 重置计数器
+        __HAL_TIM_SET_COUNTER(&htim2, 0); // 重置计数器
+        if (++freq_count >= 10) {
+            freq_send_buf[0] = freq_buf[0];
+            freq_send_buf[1] = freq_buf[1];
+            freq_buf[0] = 0;
+            freq_buf[1] = 0;
+            freq_count = 0;
         }
     }
 }
 
 /**
- * @brief  定时器4中断回调函数（每20ms一次 - 50hz）
+ * @brief  UART 接收完成回调函数
  */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart)
 {
-    if (htim->Instance == TIM4 && !adc_busy_flag) {
-
-        HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_write_pointer, ADC_BUFFER_SIZE);
-        adc_busy_flag = true;
+    if (huart->Instance == USART1) {
+        if (esp32_status == ESP32_STATUS_OK) {
+            HAL_UART_Transmit(&huart1, 0xB1, 1, HAL_MAX_DELAY);
+            HAL_Delay(500);
+            if (adc_start_flag == false)
+                HAL_TIM_Base_Start_IT(&htim4);
+            adc_start_flag = true;
+            HAL_UART_Receive_DMA(&huart1, &esp32_status, 1);
+        }
     }
 }
 
