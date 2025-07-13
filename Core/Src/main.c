@@ -65,6 +65,8 @@ uint16_t* adc_write_pointer = adc_send_buf[1];
 bool adc_busy_flag = false;
 bool adc_start_flag = false; // ADC采样开始标志
 uint8_t esp32_status = 0xA0; // ESP32状态字节
+bool sample_rate_flag = false; // 采样率切换标志
+GPIO_PinState sample_rate_pin_state = GPIO_PIN_RESET;
 
 /* USER CODE END PV */
 
@@ -226,13 +228,32 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 {
     if (htim->Instance == TIM4 && !adc_busy_flag) {
+        // 检查采样率切换标志
+        if (sample_rate_flag) {
+            sample_rate_flag = false;
+            GPIO_PinState current_state = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15);
+            if (sample_rate_pin_state == current_state) {
+                return;
+            }
+            sample_rate_pin_state = current_state;
+            if (sample_rate_pin_state == GPIO_PIN_RESET) {
+                // 设置TIM3的ARR寄存器为8-1 - 125khz采样率
+                TIM3->ARR = 8 - 1;
+            } else {
+                // 设置TIM3的ARR寄存器为4-1 - 250khz采样率
+                TIM3->ARR = 4 - 1;
+            }
+        }
+
+        // 启动ADC采样
         HAL_ADC_Start_DMA(&hadc1, adc_write_pointer, ADC_BUFFER_SIZE);
         adc_busy_flag = true;
 
+        // 计算频率
         freq_buf[0] += __HAL_TIM_GET_COUNTER(&htim1);
         freq_buf[1] += __HAL_TIM_GET_COUNTER(&htim2);
-        __HAL_TIM_SET_COUNTER(&htim1, 0); // 重置计数器
-        __HAL_TIM_SET_COUNTER(&htim2, 0); // 重置计数器
+        __HAL_TIM_SET_COUNTER(&htim1, 0);
+        __HAL_TIM_SET_COUNTER(&htim2, 0);
         if (++freq_count >= 10) {
             freq_send_buf[0] = freq_buf[1];
             freq_send_buf[1] = freq_buf[0];
@@ -244,19 +265,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 }
 
 /**
- * @brief  UART 接收完成回调函数
+ * @brief GPIO中断回调函数
  */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart)
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-    if (huart->Instance == USART1) {
-        if (esp32_status == ESP32_STATUS_OK) {
-            HAL_UART_Transmit(&huart1, 0xB1, 1, HAL_MAX_DELAY);
-            HAL_Delay(500);
-            if (adc_start_flag == false)
-                HAL_TIM_Base_Start_IT(&htim4);
-            adc_start_flag = true;
-            HAL_UART_Receive_DMA(&huart1, &esp32_status, 1);
-        }
+    if (GPIO_Pin == GPIO_PIN_15) {
+        sample_rate_flag = true;
     }
 }
 
