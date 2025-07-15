@@ -60,6 +60,8 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 
+void USART1_IDLE_Callback(void);
+
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus
